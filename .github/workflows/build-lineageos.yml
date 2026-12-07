@@ -1,5 +1,4 @@
-name: Build LineageOS ROM
-
+name: Build Infinity-X 4.3
 
 on:
   workflow_dispatch:
@@ -7,53 +6,57 @@ on:
       SYNC_URL:
         description: 'SYNC_URL'
         required: true
-        default: 'https://github.com/LineageOS/android.git'
+        default: 'https://github.com/ProjectInfinity-X/manifest'
       MANIFEST_BRANCH:
         description: 'MANIFEST_BRANCH'
         required: true
-        default: 'lineage-21.0'
+        default: '17'
       DEVICE_TREE_URL:
         description: 'DEVICE_TREE_URL'
         required: true
-        default: 'https://github.com/1ndev-ui/ROM_CG65_device_tree.git'
+        default: 'https://github.com'
       DEVICE_TREE_BRANCH:
         description: 'DEVICE_TREE_BRANCH'
         required: true
-        default: 'lineage-21.0'
+        default: 'main'
       DEVICE_PATH:
         description: 'DEVICE_PATH'
         required: true
-        default: 'device/vortex/CG65'
-      COMMON_TREE_URL:
-        description: 'COMMON_TREE_URL (if no common tree, leave blank)'
-        required: false
-      COMMON_PATH:
-        description: 'COMMON_PATH (if no common tree, leave blank)'
-        required: false
+        default: 'device/xiaomi/serenity'
+      VENDOR_TREE_URL:
+        description: 'VENDOR_TREE_URL'
+        required: true
+        default: 'https://github.com'
+      VENDOR_TREE_BRANCH:
+        description: 'VENDOR_TREE_BRANCH'
+        required: true
+        default: 'main'
+      VENDOR_PATH:
+        description: 'VENDOR_PATH'
+        required: true
+        default: 'vendor/xiaomi/serenity'
       DEVICE_NAME:
         description: 'DEVICE_NAME'
         required: true
-        default: 'CG65'
-      MAKEFILE_NAME:
-        description: 'MAKEFILE_NAME'
+        default: 'serenity'
+      BUILD_TYPE:
+        description: 'BUILD_TYPE (user, userdebug, eng)'
         required: true
-        default: 'lineage_CG65'
+        default: 'userdebug'
+      WITH_GAPPS:
+        description: 'Include GApps (true/false)'
+        required: true
+        default: 'true'
 
 jobs:
-  build-lineageos:
+  build-infinity:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
     - name: Check if sender is repository owner
       if: github.event.repository.owner.login == github.event.sender.login
-      run: |
-        echo "Sender is the repository owner"
-    - name: Not the repository owner
-      if: github.event.repository.owner.login != github.event.sender.login
-      run: |
-        echo "Sender is not the repository owner"
-        exit 1
+      run: echo "Sender is the repository owner"
 
     - name: Cleanup
       uses: rokibhasansagar/slimhub_actions@main
@@ -67,61 +70,55 @@ jobs:
 
     - name: Prepare the build environment
       run: |
-        sudo apt install git aria2 -y
-        export JAVA_HOME=$(readlink -f $(which java))
-        git clone https://gitlab.com/OrangeFox/misc/scripts
+        sudo apt update && sudo apt install git aria2 -y
+        git clone https://gitlab.com
         cd scripts
         sudo bash setup/android_build_env.sh
         sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
         sudo bash setup/install_android_sdk.sh
-        mkdir ${{ steps.pwd.outputs.workspace-folder }}/ccache
-        export USE_CCACHE=1
-        export CCACHE_DIR=${{ steps.pwd.outputs.workspace-folder }}/ccache/
-        ccache -M 50G
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
 
-    - name: Clone and sync Lineage sources
+    - name: Clone and sync Infinity-X sources
       run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}
-        mkdir lineage
-        cd lineage
-        repo init -u ${{ github.event.inputs.SYNC_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }} --git-lfs --depth=1
-        repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --verbose
+        mkdir -p ${{ steps.pwd.outputs.workspace-folder }}/rom
+        cd ${{ steps.pwd.outputs.workspace-folder }}/rom
+        repo init --depth=1 --no-repo-verify --git-lfs -u ${{ github.event.inputs.SYNC_URL }} -b ${{ github.event.inputs.MANIFEST_BRANCH }} -g default,-mips,-darwin,-notdefault
+        repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j$(nproc --all) --verbose
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-      
+
+    - name: Clone device and vendor trees
+      run: |
+        cd ${{ steps.pwd.outputs.workspace-folder }}/rom/
+        git clone ${{ github.event.inputs.DEVICE_TREE_URL }} -b ${{ github.event.inputs.DEVICE_TREE_BRANCH }} ./${{ github.event.inputs.DEVICE_PATH }}
+        git clone ${{ github.event.inputs.VENDOR_TREE_URL }} -b ${{ github.event.inputs.VENDOR_TREE_BRANCH }} ./${{ github.event.inputs.VENDOR_PATH }}
+      working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+
     - name: Set Swap Space
       uses: pierotofy/set-swap-space@master
       with:
-        swap-size-gb: 12
+        swap-size-gb: 16
 
-    - name: Build Lineage ROM
+    - name: Build Infinity-X ROM
       run: |
-        cd ${{ steps.pwd.outputs.workspace-folder }}/lineage/
+        cd ${{ steps.pwd.outputs.workspace-folder }}/rom/
+        export USE_CCACHE=0
+        export WITH_GAPPS=${{ github.event.inputs.WITH_GAPPS }}
         . build/envsetup.sh
-        export USE_CCACHE=1
-        export CCACHE_DIR=ccache/
-        ccache -M 50G
-        lunch ${{ github.event.inputs.MAKEFILE_NAME }}
-        m otapackage
+        lunch infinity_${{ github.event.inputs.DEVICE_NAME }}-${{ github.event.inputs.BUILD_TYPE }}
+        m bacon -j4
       working-directory: ${{ steps.pwd.outputs.workspace-folder }}
       continue-on-error: true
 
     - name: Check the output directory before uploading
       run: |
-        ls -al ${{ steps.pwd.outputs.workspace-folder }}/lineage/out/target/product/
-        echo
-        ls -al ${{ steps.pwd.outputs.workspace-folder }}/lineage/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/
+        ls -al ${{ steps.pwd.outputs.workspace-folder }}/rom/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/
 
     - name: Upload to Release
       uses: softprops/action-gh-release@v1
       with:
         files: |
-          ${{ steps.pwd.outputs.workspace-folder }}/lineage/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
-        name: ${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
+          ${{ steps.pwd.outputs.workspace-folder }}/rom/out/target/product/${{ github.event.inputs.DEVICE_NAME }}/*.zip
+        name: InfinityX-${{ github.event.inputs.DEVICE_NAME }}-${{ github.run_id }}
         tag_name: ${{ github.run_id }}
-        body: |
-          Manifest: ${{ github.event.inputs.MANIFEST_BRANCH }}
-          Device: ${{ github.event.inputs.DEVICE_NAME }}
-          Target: ${{ github.event.inputs.BUILD_TARGET }}
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
